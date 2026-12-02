@@ -8,11 +8,11 @@
   "icon": "icon.svg",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/hu1k12138/dsh-proxy-settings.git"
+    "url": "git+https://github.com/huk-dsh/dsh-proxy-settings.git"
   },
-  "homepage": "https://github.com/hu1k12138/dsh-proxy-settings",
+  "homepage": "https://github.com/huk-dsh/dsh-proxy-settings",
   "bugs": {
-    "url": "https://github.com/hu1k12138/dsh-proxy-settings/issues"
+    "url": "https://github.com/huk-dsh/dsh-proxy-settings/issues"
   },
   "keywords": [
     "deepseek",

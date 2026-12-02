@@ -20,13 +20,13 @@ DeepSeek Harness 的网络代理设置插件。它安装进程级 HTTP 代理策
 ## Install / 安装
 
 ```sh
-dsh plugin add github:hu1k12138/dsh-proxy-settings
+dsh plugin add github:huk-dsh/dsh-proxy-settings
 ```
 
 For a named profile:
 
 ```sh
-dsh plugin --profile <profile> add github:hu1k12138/dsh-proxy-settings
+dsh plugin --profile <profile> add github:huk-dsh/dsh-proxy-settings
 ```
 
 In DSH Desktop use **Settings → Plugins**, search for `dsh-proxy-settings` and install from there.
