@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "Network proxy",
-    "description": "Configure an HTTP proxy in Settings so AI requests, web access and subprocesses share one outbound route."
-  }
-}
