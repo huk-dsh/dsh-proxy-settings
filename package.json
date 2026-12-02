@@ -1,0 +1,55 @@
+{
+  "name": "dsh-proxy-settings",
+  "version": "1.0.0",
+  "description": "Process-wide HTTP proxy settings for DeepSeek Harness, with a status page and a live connectivity probe. / DeepSeek Harness 进程级 HTTP 代理设置，附带状态页与连通性探测。",
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "icon": "icon.svg",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hu1k12138/dsh-proxy-settings.git"
+  },
+  "homepage": "https://github.com/hu1k12138/dsh-proxy-settings",
+  "bugs": {
+    "url": "https://github.com/hu1k12138/dsh-proxy-settings/issues"
+  },
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh",
+    "dsh-plugin",
+    "proxy",
+    "network",
+    "settings"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  }
+}

@@ -1,0 +1,7 @@
+# dsh-proxy-settings — bundle patch: server plugin plus the web settings page.
+# The entry id stays `network-proxy` because that is both the loader id and the
+# settings namespace read by index.js; changing it would orphan saved settings.
+- insert:
+    - id: network-proxy
+      name: dsh-proxy-settings
+      config: {}
