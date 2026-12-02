@@ -40,7 +40,7 @@ The plugin adds a `network-proxy` settings page. It can also be configured throu
   name: dsh-proxy-settings
   config:
     mode: custom
-    proxyUrl: http://192.168.0.252:3128
+    proxyUrl: http://127.0.0.1:7890
     username: ''
     password: ''
     noProxy: localhost,127.0.0.1,::1,.local
