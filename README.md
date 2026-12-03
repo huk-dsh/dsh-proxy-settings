@@ -16,6 +16,7 @@ DeepSeek Harness 的网络代理设置插件。它安装进程级 HTTP 代理策
 - Username/password can be embedded in the URL or supplied separately; the password is stored as a secret and is never returned to the settings page.
 - Loopback addresses are always bypassed; `noProxy` adds extra bypass entries.
 - `GET /network-proxy/status` reports the installed policy, the environment-based proxy, the AI route and (with `?probe=1`) a timed connection test against the configured target.
+- On DSH NEXT the optional `persistEnv` switch maintains a delimited block in `$DSH_HOME/.env`, so a restart can apply the proxy before plugins mount.
 
 ## Install / 安装
 
@@ -45,9 +46,16 @@ The plugin adds a `network-proxy` settings page. It can also be configured throu
     password: ''
     noProxy: localhost,127.0.0.1,::1,.local
     probeUrl: https://api.deepseek.com
+    persistEnv: false
 ```
 
 All config fields are volatile because the harness settings service only exposes volatile fields to its revisioned writer.
+
+### DSH NEXT and `.env`
+
+DSH NEXT resolves a proxy in the Electron shell **before any plugin mounts** (system proxy plus `$DSH_HOME/.env`). This plugin therefore layers on top of that launch policy, and restores it when returning to `system` mode. On NEXT, enabling `persistEnv` writes the chosen proxy into a managed block in `$DSH_HOME/.env` that the plugin owns, so the next launch uses it before the Host and plugins start. The block is removed when the mode leaves `custom` or the switch is turned off; nothing else in the file is touched. The status page reports the runtime flavor, the proxy inherited at launch and the state of the `.env` block.
+
+DSH NEXT 会在插件加载之前由 Electron shell 解析代理（系统代理 + `$DSH_HOME/.env`）。本插件在该启动策略之上叠加，切回 `system` 会恢复原策略。在 NEXT 上勾选 `persistEnv` 后，插件会把所选代理写入 `$DSH_HOME/.env` 中由它管理的区块，使下次启动在宿主和插件加载前就使用代理；关闭后该区块会被移除，文件中的其他内容不受影响。状态页会显示运行时、启动时继承的代理以及 `.env` 区块状态。
 
 ## How it works / 实现说明
 
@@ -64,6 +72,7 @@ This is an independent, single-purpose implementation. Compared with the existin
 - Ships as plain ESM with no build step and no package dependencies.
 - Adds a dedicated read-only status route (`/network-proxy/status`) with a timed connectivity probe and route reporting.
 - Ships its own settings page and bilingual locale files instead of installing into a general settings row.
+- Works on both DSH Desktop and DSH NEXT, including NEXT's pre-plugin `.env` proxy switch.
 - Kept as a standalone repository so it can be reviewed and updated on its own.
 
 ## Security note / 安全说明

@@ -1,5 +1,5 @@
 /**
- * Network proxy for DeepSeek Harness.
+ * Network proxy for DeepSeek Harness — Desktop and DSH NEXT.
  *
  * The host half owns one process-wide outbound HTTP proxy policy and a small
  * read-only status route the settings page calls. The policy itself comes from
@@ -9,6 +9,20 @@
  * web search/fetch, HTTP MCP servers and shell subprocesses all share one
  * routing decision.
  *
+ * Runtime difference this plugin bridges:
+ *
+ * - Desktop applies a proxy only from the process environment at launch.
+ * - DSH NEXT resolves one earlier, in the Electron shell (`system proxy` plus
+ *   `$DSH_HOME/.env`) and hands the resulting environment to the Host before
+ *   the first plugin mounts. A policy installed here therefore has to layer on
+ *   top of that one and restore it when this plugin unloads or returns to
+ *   "follow the launch environment". `installProxyFromEnvironment` keeps that
+ *   stack, so `refresh` disposes before it installs.
+ *
+ * Because NEXT only reads `.env` at boot, the page can also persist the chosen
+ * proxy into `$DSH_HOME/.env` (opt-in) so the next launch — and anything that
+ * starts before plugins — already uses it.
+ *
  * Every config field is `.volatile()`, which is the only field kind the harness
  * settings service can write. A volatile change updates the running plugin's
  * config references in place instead of remounting it, so `apply` installs once
@@ -17,6 +31,7 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 
 /** Loader entry id; the settings namespace the page edits is this same id. */
 const ENTRY_ID = 'network-proxy'
@@ -26,12 +41,15 @@ const STATUS_PATH = '/network-proxy/status'
 const LLM_URL = 'https://api.deepseek.com'
 /** Upper bound for one connection probe. */
 const PROBE_TIMEOUT_MS = 8000
+/** Markers delimiting the block this plugin owns inside `$DSH_HOME/.env`. */
+const ENV_BLOCK_START = '# >>> network-proxy (managed by dsh-proxy-settings) >>>'
+const ENV_BLOCK_END = '# <<< network-proxy <<<'
 /** Accepted routing modes. */
 const MODES = new Set(['system', 'custom', 'direct'])
 
 /**
  * Resolve harness packages from the installation, not from the profile: shipped
- * packages live in the Desktop bundle (`resources/app.asar/node_modules`).
+ * packages live in the Desktop/NEXT bundle (`resources/app.asar/node_modules`).
  * Resolving the same file the harness itself imports keeps the module state
  * shared, which is what makes this plugin's policy authoritative for
  * `dsh-subprocess`'s child-environment overlay and for `fetch` callers.
@@ -61,7 +79,7 @@ const Schema = installRequire('@deepseek-ai/schemastery')
  * make the page unable to save.
  */
 const Config = Schema.object({
-  /** `system` leaves the launch environment's policy alone, `custom` installs the values below, `direct` forces a direct dispatcher. */
+  /** `system` layers nothing and keeps the launch environment's policy, `custom` installs the values below, `direct` forces a direct dispatcher. */
   mode: Schema.string().default('system').volatile(),
   /** HTTP(S) proxy URL, for example `http://127.0.0.1:7890`. */
   proxyUrl: Schema.string().default('').volatile(),
@@ -73,6 +91,8 @@ const Config = Schema.object({
   noProxy: Schema.string().default('').volatile(),
   /** Target of the page's connection test. */
   probeUrl: Schema.string().default(LLM_URL).volatile(),
+  /** On DSH NEXT, also write the choice into `$DSH_HOME/.env` so the next launch applies it before plugins mount. */
+  persistEnv: Schema.boolean().default(false).volatile(),
 })
 
 /** What the status route reports about the installed policy. */
@@ -84,6 +104,10 @@ const state = {
   diagnostics: [],
   error: undefined,
   appliedAt: undefined,
+  /** Proxy environment the host received before this plugin touched anything. */
+  launch: { httpProxy: undefined, httpsProxy: undefined, noProxy: undefined, source: 'none' },
+  /** Where this plugin's ENV block lives, and whether it is currently present. */
+  envFile: { path: undefined, exists: false, managed: false, httpProxy: undefined, httpsProxy: undefined },
 }
 
 /** The loaded harness proxy module, memoized across reinstalls. */
@@ -100,6 +124,34 @@ function normalizeMode(value) {
   return MODES.has(value) ? value : 'system'
 }
 
+/** Harness home; NEXT sets DSH_HOME, Desktop derives it from the profile. */
+function harnessHome() {
+  const home = process.env.DSH_HOME
+  if (typeof home === 'string' && home !== '') return home
+  const profileDir = process.env.DSH_PROFILE_DIR
+  if (typeof profileDir === 'string' && profileDir !== '') return join(profileDir, '..', '..')
+  return undefined
+}
+
+/** Which desktop runtime is hosting this plugin. */
+function runtimeFlavor() {
+  const resources = typeof process.resourcesPath === 'string' ? process.resourcesPath : ''
+  const home = harnessHome() ?? ''
+  if (/DSH NEXT/i.test(resources) || /\.dsh-next$/i.test(home)) return 'next'
+  return 'desktop'
+}
+
+/** Installed DSH runtime version, read from the harness's own package. */
+function dshVersion() {
+  try {
+    const manifestPath = installRequire.resolve('@deepseek-ai/dsh/package.json')
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    return typeof manifest.version === 'string' ? manifest.version : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Read the live config through its volatile references.
  * @param config - the proxy object Cordis passes to `apply`.
@@ -110,9 +162,13 @@ function readConfig(config) {
     const field = config?.[key]
     const value = field !== null && typeof field === 'object' && typeof field.get === 'function'
       ? field.get()
-      : config?.[key]
+      : field
     return typeof value === 'string' ? value : fallback
   }
+  const flag = config?.persistEnv
+  const persistEnv = flag !== null && typeof flag === 'object' && typeof flag.get === 'function'
+    ? flag.get() === true
+    : flag === true
   return {
     mode: normalizeMode(read('mode', 'system')),
     proxyUrl: read('proxyUrl', '').trim(),
@@ -120,6 +176,7 @@ function readConfig(config) {
     password: read('password', ''),
     noProxy: read('noProxy', '').trim(),
     probeUrl: read('probeUrl', LLM_URL).trim(),
+    persistEnv,
   }
 }
 
@@ -202,6 +259,106 @@ function redactUrl(value) {
 function readEnvironment(name) {
   const value = process.env[name] ?? process.env[name.toUpperCase()]
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+/** Capture the proxy environment exactly as the host received it. */
+function captureLaunchEnvironment() {
+  const httpProxy = readEnvironment('http_proxy')
+  const httpsProxy = readEnvironment('https_proxy')
+  const noProxy = readEnvironment('no_proxy')
+  let source = 'none'
+  if (httpProxy !== undefined || httpsProxy !== undefined) {
+    source = process.env.DSH_NEXT_TRUSTED_HOSTS !== undefined ? 'next' : 'environment'
+  }
+  state.launch = { httpProxy, httpsProxy, noProxy, source }
+}
+
+/** Path of the NEXT launch environment file. */
+function envFilePath() {
+  const home = harnessHome()
+  return home === undefined ? undefined : join(home, '.env')
+}
+
+/** Parse `KEY=value` lines of a dotenv file without interpreting them. */
+function parseEnvFile(text) {
+  const values = new Map()
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line)
+    if (match === null) continue
+    let value = match[2].trim()
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1)
+    }
+    values.set(match[1], value)
+  }
+  return values
+}
+
+/** Remove this plugin's managed block from dotenv text. */
+function stripEnvBlock(text) {
+  const lines = text.split(/\r?\n/)
+  const kept = []
+  let inside = false
+  for (const line of lines) {
+    if (line.trim() === ENV_BLOCK_START) {
+      inside = true
+      continue
+    }
+    if (inside) {
+      if (line.trim() === ENV_BLOCK_END) inside = false
+      continue
+    }
+    kept.push(line)
+  }
+  return kept.join('\n')
+}
+
+/** The line ending a dotenv file already uses, so rewriting it changes only our block. */
+function lineEndingOf(text) {
+  return text.includes('\r\n') ? '\r\n' : '\n'
+}
+
+/**
+ * Describe, and optionally rewrite, the managed block in `$DSH_HOME/.env`.
+ * @param config - current settings.
+ * @param write - when true, apply the block for the current mode.
+ * @returns the observed state of the file.
+ */
+function syncEnvFile(config, write) {
+  const path = envFilePath()
+  const observed = { path, exists: false, managed: false, httpProxy: undefined, httpsProxy: undefined }
+  state.envFile = observed
+  if (path === undefined) return observed
+  let text = ''
+  try {
+    if (existsSync(path)) {
+      text = readFileSync(path, 'utf8')
+      observed.exists = true
+    }
+  } catch (error) {
+    if (write) throw new Error(`无法读取 ${path}: ${messageOf(error)}`)
+    return observed
+  }
+  observed.managed = text.includes(ENV_BLOCK_START)
+  const parsed = parseEnvFile(stripEnvBlock(text))
+  observed.httpProxy = parsed.get('http_proxy') ?? parsed.get('HTTP_PROXY')
+  observed.httpsProxy = parsed.get('https_proxy') ?? parsed.get('HTTPS_PROXY')
+  if (!write) return observed
+
+  const wantBlock = config.mode === 'custom' && config.persistEnv === true
+  const eol = lineEndingOf(text)
+  const base = stripEnvBlock(text).replace(/[ \t]+$/gm, '').replace(/(\r?\n)+$/, '')
+  let next
+  if (wantBlock) {
+    const target = proxyTarget(config)
+    const noProxy = config.noProxy === '' ? 'localhost,127.0.0.1,::1,.local' : config.noProxy
+    const block = [ENV_BLOCK_START, `http_proxy=${target}`, `https_proxy=${target}`, `no_proxy=${noProxy}`, ENV_BLOCK_END].join(eol)
+    next = base === '' ? `${block}${eol}` : `${base}${eol}${eol}${block}${eol}`
+  } else {
+    next = base === '' ? '' : `${base}${eol}`
+  }
+  if (next !== text) writeFileSync(path, next, 'utf8')
+  return syncEnvFile(config, false)
 }
 
 /**
@@ -295,6 +452,11 @@ async function statusResponse(config, request) {
     appliedAt: state.appliedAt,
     error: state.error,
     diagnostics: state.diagnostics.slice(0, 8),
+    runtime: {
+      flavor: runtimeFlavor(),
+      dsh: dshVersion(),
+      node: process.version,
+    },
     configured: {
       mode: current.mode,
       proxyUrl: redactUrl(current.proxyUrl),
@@ -302,6 +464,20 @@ async function statusResponse(config, request) {
       hasPassword: current.password !== '',
       noProxy: current.noProxy,
       probeUrl: current.probeUrl,
+      persistEnv: current.persistEnv,
+    },
+    launch: {
+      source: state.launch.source,
+      httpProxy: redactUrl(state.launch.httpProxy),
+      httpsProxy: redactUrl(state.launch.httpsProxy),
+      noProxy: state.launch.noProxy,
+    },
+    envFile: {
+      path: state.envFile.path,
+      exists: state.envFile.exists,
+      managed: state.envFile.managed,
+      httpProxy: redactUrl(state.envFile.httpProxy),
+      httpsProxy: redactUrl(state.envFile.httpsProxy),
     },
     routes: {
       llm: describeRoute(LLM_URL),
@@ -329,6 +505,16 @@ export async function apply(ctx, config) {
   /** True once this activation was disposed. */
   let disposed = false
 
+  // The NEXT shell already installed its own policy from `.env` before plugins
+  // mounted; remember that environment so the page can report what the process
+  // inherited rather than what this plugin later published over it.
+  captureLaunchEnvironment()
+  try {
+    state.envFile = syncEnvFile(readConfig(config), false)
+  } catch {
+    /* A missing home is reported by the page instead of failing activation. */
+  }
+
   /**
    * Reinstall the policy for the current config. Volatile updates call this
    * through the queue, so a rapid sequence of saves settles on the last values.
@@ -354,7 +540,14 @@ export async function apply(ctx, config) {
       state.diagnostics = []
       state.appliedAt = undefined
       state.error = undefined
-      if (settings.mode === 'system') return
+      if (settings.mode === 'system') {
+        try {
+          state.envFile = syncEnvFile(settings, true)
+        } catch (error) {
+          state.error = messageOf(error)
+        }
+        return
+      }
 
       try {
         const api = await loadProxyModule()
@@ -381,6 +574,7 @@ export async function apply(ctx, config) {
         if (settings.mode === 'custom' && !describeRoute(LLM_URL).proxied) {
           state.error = '策略已安装，但 AI 请求目标未被代理（请检查代理地址与绕过列表）'
         }
+        state.envFile = syncEnvFile(settings, true)
       } catch (error) {
         state.proxy = undefined
         state.error = messageOf(error)
@@ -414,6 +608,15 @@ export async function apply(ctx, config) {
   })
 
   await refresh(config)
+
+  const settings = readConfig(config)
+  ctx.logger?.info?.(
+    'network-proxy: %s mode=%s managed=%s launch=%s',
+    runtimeFlavor(),
+    settings.mode,
+    state.managed,
+    redactUrl(state.launch.httpsProxy ?? state.launch.httpProxy ?? 'none'),
+  )
 }
 
 export { Config }

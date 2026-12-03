@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/network-proxy',
+  id: 'dsh-proxy-settings',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -29,18 +29,15 @@ window.__ModuleLoader__.load({
       statusLoading: '读取中…',
       statusUnavailable: '无法读取 Host 状态：代理插件未运行，或页面与 Host 尚未连接。',
       badgeManaged: '已接管',
-      badgeSystem: '未接管',
+      badgeSystem: '跟随启动环境',
       badgeDirect: '强制直连',
       badgeError: '未生效',
       kvMode: '当前模式',
       kvEgress: '本进程出口',
       kvLlm: 'AI 请求',
       kvProbe: '测试目标',
-      kvEnv: '启动环境',
-      kvApplied: '生效时间',
       direct: '直连',
       viaProxy: '经代理',
-      envNone: '未检测到代理变量',
       test: '测试连接',
       testing: '测试中…',
       refresh: '刷新',
@@ -69,6 +66,10 @@ window.__ModuleLoader__.load({
       passwordWillClear: '保存后将删除密码。',
       noProxy: '不走代理的地址（可选）',
       noProxyHint: '用逗号或空格分隔，例如 example.com、*.internal:8080。本机地址始终直连。',
+      persistTitle: '写入启动配置',
+      persistEnv: '同时写入 .env',
+      persistEnvHint: 'DSH NEXT 在启动时（插件加载之前）就读取 .env，因此勾选后下次启动无需等待插件接管即可生效。',
+      persistEnvUnavailable: '当前运行时没有可写的 .env（DSH NEXT 才有）。',
       probeTitle: '连接测试',
       probeUrl: '测试地址',
       probeUrlHint: '保存后点击“测试连接”，Harness 会经当前代理向该地址发起一次请求。',
@@ -82,7 +83,8 @@ window.__ModuleLoader__.load({
       formUnavailable: '代理插件当前未加载，暂时无法读取或保存配置。',
       formLoading: '正在读取配置…',
       diagnostics: '诊断',
-      systemNone: '未检测到代理变量',
+      runtimeNext: 'DSH NEXT',
+      runtimeDesktop: 'DSH Desktop',
     }
 
     const en = {
@@ -93,18 +95,15 @@ window.__ModuleLoader__.load({
       statusLoading: 'Reading…',
       statusUnavailable: 'Cannot read the host status: the proxy plugin is not running, or the page is not connected to the host.',
       badgeManaged: 'Active',
-      badgeSystem: 'Not managed',
+      badgeSystem: 'Launch environment',
       badgeDirect: 'Forced direct',
       badgeError: 'Not active',
       kvMode: 'Mode',
       kvEgress: 'Process egress',
       kvLlm: 'AI requests',
       kvProbe: 'Test target',
-      kvEnv: 'Launch environment',
-      kvApplied: 'Applied at',
       direct: 'Direct',
       viaProxy: 'Via proxy',
-      envNone: 'No proxy variable detected',
       test: 'Test connection',
       testing: 'Testing…',
       refresh: 'Refresh',
@@ -133,6 +132,10 @@ window.__ModuleLoader__.load({
       passwordWillClear: 'The password is deleted when you save.',
       noProxy: 'Bypass list (optional)',
       noProxyHint: 'Comma- or space-separated, for example example.com or *.internal:8080. Loopback hosts always stay direct.',
+      persistTitle: 'Launch configuration',
+      persistEnv: 'Also write .env',
+      persistEnvHint: 'DSH NEXT reads .env before any plugin loads, so with this on the next launch already routes through the proxy before this page takes over.',
+      persistEnvUnavailable: 'This runtime has no writable .env; only DSH NEXT provides one.',
       probeTitle: 'Connection test',
       probeUrl: 'Test address',
       probeUrlHint: 'After saving, “Test connection” sends one request to this address through the active proxy.',
@@ -146,7 +149,8 @@ window.__ModuleLoader__.load({
       formUnavailable: 'The proxy plugin is not loaded right now, so its configuration cannot be read or saved.',
       formLoading: 'Reading configuration…',
       diagnostics: 'Diagnostics',
-      systemNone: 'No proxy variable detected',
+      runtimeNext: 'DSH NEXT',
+      runtimeDesktop: 'DSH Desktop',
     }
 
     const CSS = `
@@ -158,12 +162,13 @@ window.__ModuleLoader__.load({
 .npCard { border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); padding: 14px 16px; }
 .npCardHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .npCardTitle { margin: 0; font-size: 13px; line-height: 20px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.npBadges { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .npBadge { flex: none; display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 500; line-height: 20px; }
 .npBadgeOk { color: var(--dsw-alias-state-success-primary); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent); }
 .npBadgeIdle { color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); }
 .npBadgeWarn { color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent); }
 .npBadgeBad { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); }
-.npKv { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px 12px; margin-top: 12px; font-size: 12px; line-height: 18px; }
+.npKv { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 8px 12px; margin-top: 12px; font-size: 12px; line-height: 18px; }
 .npKey { color: var(--dsw-alias-label-tertiary); }
 .npVal { color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
 .npDim { color: var(--dsw-alias-label-tertiary); }
@@ -188,11 +193,20 @@ window.__ModuleLoader__.load({
 .npRow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 16px; }
 @media (max-width: 620px) { .npRow { grid-template-columns: 1fr; } }
 .npLabel { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.npToggleRow { display: flex; align-items: flex-start; gap: 10px; padding: 12px 0; }
+.npToggleText { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .npInput { box-sizing: border-box; height: 34px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-3); font: inherit; font-size: 13px; line-height: 1.5; color: var(--dsw-alias-label-primary); }
 .npInput::placeholder { color: var(--dsw-alias-label-dimmed); }
 .npInput:focus-visible { outline: none; border-color: var(--dsw-alias-state-business-primary); }
 .npInput:disabled { color: var(--dsw-alias-label-tertiary); }
 .npInputBad { border-color: var(--dsw-alias-state-error-primary); }
+.npSwitch { box-sizing: border-box; position: relative; flex: 0 0 auto; width: 36px; height: 20px; padding: 2px; border: 0; border-radius: 999px; background: var(--dsw-alias-border-l3); cursor: pointer; }
+.npSwitch[aria-checked='true'] { background: var(--dsw-alias-brand-primary); }
+.npSwitch:disabled { cursor: default; opacity: 0.5; }
+.npSwitch:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.npThumb { display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--dsw-alias-label-primary-foreground); transition: transform 120ms ease; }
+.npSwitch[aria-checked='false'] .npThumb { background: var(--dsw-alias-switch-thumb); }
+.npSwitch[aria-checked='true'] .npThumb { transform: translateX(16px); }
 .npHint { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
 .npInline { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .npLink { border: none; background: none; padding: 0; font: inherit; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
@@ -282,6 +296,20 @@ window.__ModuleLoader__.load({
       })
     }
 
+    function Toggle(props) {
+      return h('button', {
+        type: 'button',
+        role: 'switch',
+        className: 'npSwitch',
+        'aria-checked': props.checked === true ? 'true' : 'false',
+        'aria-label': props.label,
+        disabled: props.disabled === true,
+        onClick: () => {
+          props.onChange(props.checked !== true)
+        },
+      }, h('span', { className: 'npThumb' }))
+    }
+
     function SectionIcon(props) {
       const size = typeof props.size === 'number' ? props.size : 16
       return h('svg', {
@@ -353,6 +381,7 @@ window.__ModuleLoader__.load({
         const username = textOf(current.username)
         const noProxy = textOf(current.noProxy)
         const probeUrl = textOf(current.probeUrl, 'https://api.deepseek.com')
+        const persistEnv = current.persistEnv === true
         const writable = formState.writable !== false
         const formLoading = formState.status === 'loading'
         const formUnavailable = formState.status === 'unavailable'
@@ -361,6 +390,7 @@ window.__ModuleLoader__.load({
         const invalidProbeUrl = probeUrl.trim() !== '' && !looksLikeHttpUrl(probeUrl)
         const data = statusState.data
         const hasSavedPassword = data !== null && data.configured !== undefined && data.configured.hasPassword === true
+        const runtimeFlavor = data !== null && data.runtime !== undefined && data.runtime.flavor === 'next' ? 'next' : 'desktop'
 
         function edit(field, value) {
           setDraft({ ...(draft ?? host), [field]: value })
@@ -388,6 +418,9 @@ window.__ModuleLoader__.load({
               continue
             }
             ops.push({ op: 'set', path: [field], value })
+          }
+          if ((next.persistEnv === true) !== (base.persistEnv === true)) {
+            ops.push({ op: 'set', path: ['persistEnv'], value: next.persistEnv === true })
           }
           if (password !== '') ops.push({ op: 'set', path: ['password'], value: password })
           else if (clearPassword) ops.push({ op: 'unset', path: ['password'] })
@@ -472,7 +505,6 @@ window.__ModuleLoader__.load({
 
         const routeLlm = data === null ? null : data.routes?.llm
         const routeProbe = data === null ? null : data.routes?.probe
-        const systemProxy = data === null ? undefined : data.system?.httpsProxy
 
         const rows = []
         rows.push(...kv(t('kvMode'), modeLabel(t, appliedMode)))
@@ -487,7 +519,6 @@ window.__ModuleLoader__.load({
         }
         rows.push(...kv(t('kvLlm'), routeLlm === null ? '—' : routeLlm.proxied ? `${t('viaProxy')} ${routeLlm.proxy}` : t('direct')))
         rows.push(...kv(t('kvProbe'), routeProbe === null ? '—' : routeProbe.proxied ? `${t('viaProxy')} ${routeProbe.proxy}` : t('direct')))
-        rows.push(...kv(t('kvEnv'), systemProxy === undefined ? t('envNone') : `HTTPS_PROXY=${systemProxy}`, systemProxy === undefined))
 
         const modeButtons = MODES.map((value) => h('button', {
           key: value,
@@ -515,7 +546,10 @@ window.__ModuleLoader__.load({
           h('section', { className: 'npCard', 'aria-label': t('statusTitle') },
             h('div', { className: 'npCardHead' },
               h('h3', { className: 'npCardTitle' }, t('statusTitle')),
-              h('span', { className: badgeClass }, badgeText),
+              h('span', { className: 'npBadges' },
+                h('span', { className: 'npBadge npBadgeIdle' }, runtimeFlavor === 'next' ? t('runtimeNext') : t('runtimeDesktop')),
+                h('span', { className: badgeClass }, badgeText),
+              ),
             ),
             h('div', { className: 'npKv' }, rows),
             data !== null && Array.isArray(data.diagnostics) && data.diagnostics.length > 0
@@ -622,6 +656,20 @@ window.__ModuleLoader__.load({
                   onChange: (value) => edit('noProxy', value),
                 }),
               ),
+              runtimeFlavor === 'next'
+                ? h('div', { className: 'npToggleRow' },
+                  h(Toggle, {
+                    checked: persistEnv,
+                    disabled: !writable,
+                    label: t('persistEnv'),
+                    onChange: (value) => edit('persistEnv', value),
+                  }),
+                  h('div', { className: 'npToggleText' },
+                    h('span', { className: 'npLabel' }, t('persistEnv')),
+                    h('p', { className: 'npHint' }, t('persistEnvHint')),
+                  ),
+                )
+                : h('p', { className: 'npHint', style: { paddingTop: '10px' } }, t('persistEnvUnavailable')),
             )
             : null,
 
