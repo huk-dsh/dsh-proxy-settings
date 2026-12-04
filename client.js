@@ -36,11 +36,9 @@ window.__ModuleLoader__.load({
       kvEgress: '本进程出口',
       kvLlm: 'AI 请求',
       kvProbe: '测试目标',
-      kvLaunch: '启动时继承',
       kvEnvFile: '启动配置文件',
       direct: '直连',
       viaProxy: '经代理',
-      envNone: '未检测到代理变量',
       envFileAbsent: '未找到 .env',
       envFileUntouched: '未由本页管理',
       envFileManaged: '已由本页写入',
@@ -108,11 +106,9 @@ window.__ModuleLoader__.load({
       kvEgress: 'Process egress',
       kvLlm: 'AI requests',
       kvProbe: 'Test target',
-      kvLaunch: 'Inherited at launch',
       kvEnvFile: 'Launch config file',
       direct: 'Direct',
       viaProxy: 'Via proxy',
-      envNone: 'No proxy variable detected',
       envFileAbsent: 'No .env found',
       envFileUntouched: 'Not managed here',
       envFileManaged: 'Written by this page',
@@ -518,7 +514,6 @@ window.__ModuleLoader__.load({
 
         const routeLlm = data === null ? null : data.routes?.llm
         const routeProbe = data === null ? null : data.routes?.probe
-        const launch = data === null || data.launch === undefined ? null : data.launch
 
         const rows = []
         rows.push(...kv(t('kvMode'), modeLabel(t, appliedMode)))
@@ -533,10 +528,9 @@ window.__ModuleLoader__.load({
         }
         rows.push(...kv(t('kvLlm'), routeLlm === null ? '—' : routeLlm.proxied ? `${t('viaProxy')} ${routeLlm.proxy}` : t('direct')))
         rows.push(...kv(t('kvProbe'), routeProbe === null ? '—' : routeProbe.proxied ? `${t('viaProxy')} ${routeProbe.proxy}` : t('direct')))
-        if (launch !== null) {
-          const inherited = launch.httpsProxy ?? launch.httpProxy
-          rows.push(...kv(t('kvLaunch'), inherited === undefined ? t('envNone') : inherited, inherited === undefined))
-        }
+        // The launch snapshot is deliberately not shown: it is a historical
+        // value that stays put whatever the mode is, so displaying it reads as
+        // the live route. The Host still keeps it for restoring `system` mode.
         if (runtimeFlavor === 'next') {
           const envState = data === null || data.envFile === undefined ? null : data.envFile
           const label = envState === null || envState.exists !== true

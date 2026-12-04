@@ -48,6 +48,24 @@ const ENV_BLOCK_END = '# <<< network-proxy <<<'
 const MODES = new Set(['system', 'custom', 'direct'])
 
 /**
+ * Every environment name a proxy consumer in this process may read.
+ *
+ * `dsh-http-proxy` steers the global dispatcher and the children it spawns, but
+ * some packages bypass that dispatcher. `dshmarket` in particular calls
+ * undici's own `fetch` with a dispatcher it creates from these variables on
+ * every request; swapping the global dispatcher alone leaves it pointing at the
+ * launcher's proxy. Direct mode therefore has to clear this whole set, and
+ * system mode has to restore it byte-for-byte.
+ */
+const PROXY_ENV_NAMES = [
+  'http_proxy', 'HTTP_PROXY',
+  'https_proxy', 'HTTPS_PROXY',
+  'all_proxy', 'ALL_PROXY',
+  'no_proxy', 'NO_PROXY',
+  'npm_config_proxy', 'npm_config_https_proxy',
+]
+
+/**
  * Resolve harness packages from the installation, not from the profile: shipped
  * packages live in the Desktop/NEXT bundle (`resources/app.asar/node_modules`).
  * Resolving the same file the harness itself imports keeps the module state
@@ -261,16 +279,75 @@ function readEnvironment(name) {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 }
 
-/** Capture the proxy environment exactly as the host received it. */
+/**
+ * Resolve the proxy a consumer that reads only the environment would use.
+ *
+ * The order mirrors `dshmarket`'s own resolution, which is the strictest such
+ * consumer in the harness: standard variables first (lowercase wins), then
+ * npm's config namespace. A consumer that bypasses the global dispatcher picks
+ * its route from exactly this list.
+ *
+ * @returns the proxy URL it would use, or a direct marker with the variables it read.
+ */
+function environmentOnlyRoute() {
+  const pick = (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
+  const https = pick(readEnvironment('https_proxy')) ?? pick(readEnvironment('npm_config_https_proxy'))
+  const http = pick(readEnvironment('http_proxy')) ?? pick(readEnvironment('npm_config_proxy'))
+  const all = pick(readEnvironment('all_proxy'))
+  const proxy = https ?? all ?? http
+  return {
+    proxied: proxy !== undefined,
+    proxy: redactUrl(proxy),
+    httpProxy: redactUrl(http),
+    httpsProxy: redactUrl(https),
+    allProxy: redactUrl(all),
+  }
+}
+
+/**
+ * Snapshot every proxy variable exactly as the host received it.
+ *
+ * This is the byte-for-byte baseline `system` mode restores and `direct` mode
+ * clears. It must be taken before this plugin publishes any value of its own,
+ * and only once per activation.
+ */
+let launchEnvironmentSnapshot
 function captureLaunchEnvironment() {
-  const httpProxy = readEnvironment('http_proxy')
-  const httpsProxy = readEnvironment('https_proxy')
-  const noProxy = readEnvironment('no_proxy')
+  if (launchEnvironmentSnapshot !== undefined) return launchEnvironmentSnapshot
+  launchEnvironmentSnapshot = Object.fromEntries(
+    PROXY_ENV_NAMES.map((name) => [name, process.env[name]]),
+  )
+  const httpProxy = launchEnvironmentSnapshot.http_proxy ?? launchEnvironmentSnapshot.HTTP_PROXY
+  const httpsProxy = launchEnvironmentSnapshot.https_proxy ?? launchEnvironmentSnapshot.HTTPS_PROXY
+  const noProxy = launchEnvironmentSnapshot.no_proxy ?? launchEnvironmentSnapshot.NO_PROXY
   let source = 'none'
-  if (httpProxy !== undefined || httpsProxy !== undefined) {
+  if (httpProxy !== undefined && httpProxy.trim() !== '' || httpsProxy !== undefined && httpsProxy.trim() !== '') {
     source = process.env.DSH_NEXT_TRUSTED_HOSTS !== undefined ? 'next' : 'environment'
   }
   state.launch = { httpProxy, httpsProxy, noProxy, source }
+  return launchEnvironmentSnapshot
+}
+
+/**
+ * Apply an overlay to the proxy environment variables every consumer reads.
+ *
+ * Passing `undefined` removes a variable; `restore` reinstates the exact launch
+ * value. The dispatcher install can then publish its own values on top, which
+ * is why this runs before `installProxyFromEnvironment` and why `direct` clears
+ * first: a consumer that reads the environment directly must agree with the
+ * dispatcher the policy just installed.
+ */
+function applyProxyEnvironment(values) {
+  for (const [name, value] of Object.entries(values)) {
+    if (!PROXY_ENV_NAMES.includes(name)) continue
+    if (value === undefined || value === '') Reflect.deleteProperty(process.env, name)
+    else process.env[name] = value
+  }
+}
+
+/** Restore the exact proxy environment this process launched with. */
+function restoreLaunchEnvironment() {
+  if (launchEnvironmentSnapshot !== undefined) applyProxyEnvironment(launchEnvironmentSnapshot)
 }
 
 /** Path of the NEXT launch environment file. */
@@ -487,6 +564,11 @@ async function statusResponse(config, request) {
       httpProxy: redactUrl(readEnvironment('http_proxy')),
       httpsProxy: redactUrl(readEnvironment('https_proxy')),
     },
+    // What a package that reads the environment instead of the global
+    // dispatcher would do right now. `dshmarket` builds its own dispatcher from
+    // these variables on every request, so this is the field that proves the
+    // plugin and an environment-only consumer agree.
+    environment: environmentOnlyRoute(),
   }
   if (wantProbe) payload.probe = await runProbe(current)
   return jsonResponse(payload)
@@ -507,7 +589,8 @@ export async function apply(ctx, config) {
 
   // The NEXT shell already installed its own policy from `.env` before plugins
   // mounted; remember that environment so the page can report what the process
-  // inherited rather than what this plugin later published over it.
+  // inherited rather than what this plugin later published over it, and so
+  // `system` mode can put it back exactly.
   captureLaunchEnvironment()
   try {
     state.envFile = syncEnvFile(readConfig(config), false)
@@ -541,6 +624,9 @@ export async function apply(ctx, config) {
       state.appliedAt = undefined
       state.error = undefined
       if (settings.mode === 'system') {
+        // Nothing to install: hand every consumer the launch environment again,
+        // including the packages that never look at the global dispatcher.
+        restoreLaunchEnvironment()
         try {
           state.envFile = syncEnvFile(settings, true)
         } catch (error) {
@@ -569,6 +655,26 @@ export async function apply(ctx, config) {
         disposePolicy = dispose
         state.managed = true
         state.appliedAt = Date.now()
+
+        // The policy steers the global dispatcher and the children it spawns,
+        // but some packages read the environment directly and build their own
+        // dispatcher from it — dshmarket does exactly that on every request.
+        // Installing a direct policy restores the launch variables, so this
+        // reconciliation has to run AFTER the install, not before.
+        if (settings.mode === 'direct') {
+          applyProxyEnvironment(Object.fromEntries(PROXY_ENV_NAMES.map((name) => [name, undefined])))
+        } else {
+          // The install published http(s)_proxy and no_proxy in both casings;
+          // drop the names it does not own so no other variable can contradict
+          // the configured proxy for an environment-reading consumer.
+          applyProxyEnvironment({
+            all_proxy: undefined,
+            ALL_PROXY: undefined,
+            npm_config_proxy: undefined,
+            npm_config_https_proxy: undefined,
+          })
+        }
+
         const published = process.env.no_proxy ?? process.env.NO_PROXY
         if (typeof published === 'string' && published !== '') state.noProxy = published
         if (settings.mode === 'custom' && !describeRoute(LLM_URL).proxied) {
@@ -588,7 +694,16 @@ export async function apply(ctx, config) {
     const dispose = disposePolicy
     disposePolicy = undefined
     state.managed = false
-    return dispose
+    // Unloading must not leave the process on this plugin's routing: hand the
+    // launch environment back to the dispatcher disposer and to the environment
+    // readers that never looked at the dispatcher in the first place.
+    return (async () => {
+      try {
+        await dispose?.()
+      } finally {
+        restoreLaunchEnvironment()
+      }
+    })()
   }, 'network-proxy: installed policy')
 
   ctx.on('loader/volatile-update', () => {

@@ -24,7 +24,8 @@
     "settings"
   ],
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.19.0",
+    "dsh": ">=0.2.3"
   },
   "files": [
     "index.js",

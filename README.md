@@ -55,7 +55,13 @@ All config fields are volatile because the harness settings service only exposes
 
 DSH NEXT resolves a proxy in the Electron shell **before any plugin mounts** (system proxy plus `$DSH_HOME/.env`). This plugin therefore layers on top of that launch policy, and restores it when returning to `system` mode. On NEXT, enabling `persistEnv` writes the chosen proxy into a managed block in `$DSH_HOME/.env` that the plugin owns, so the next launch uses it before the Host and plugins start. The block is removed when the mode leaves `custom` or the switch is turned off; nothing else in the file is touched. The status page reports the runtime flavor, the proxy inherited at launch and the state of the `.env` block.
 
-DSH NEXT 会在插件加载之前由 Electron shell 解析代理（系统代理 + `$DSH_HOME/.env`）。本插件在该启动策略之上叠加，切回 `system` 会恢复原策略。在 NEXT 上勾选 `persistEnv` 后，插件会把所选代理写入 `$DSH_HOME/.env` 中由它管理的区块，使下次启动在宿主和插件加载前就使用代理；关闭后该区块会被移除，文件中的其他内容不受影响。状态页会显示运行时、启动时继承的代理以及 `.env` 区块状态。
+DSH NEXT 会在插件加载之前由 Electron shell 解析代理（系统代理 + `$DSH_HOME/.env`）。本插件在该启动策略之上叠加，切回 `system` 会恢复原策略。在 NEXT 上勾选 `persistEnv` 后，插件会把所选代理写入 `$DSH_HOME/.env` 中由它管理的区块，使下次启动在宿主和插件加载前就使用代理；关闭后该区块会被移除，文件中的其他内容不受影响。状态页会显示运行时与 `.env` 区块状态。
+
+### Environment-reading consumers / 直接读环境变量的消费者
+
+The global dispatcher alone is not enough: some packages build their own dispatcher from `http_proxy` / `https_proxy` / `npm_config_*` on every request (`dshmarket` is one). This plugin therefore reconciles the whole proxy environment in every mode: `system` restores the byte-for-byte launch snapshot, `custom` clears conflicting `all_proxy` / `npm_config_*` entries, and `direct` removes every proxy variable. Unloading the plugin restores the launch snapshot too. The status route exposes `environment`, which shows what an environment-only consumer would use right now.
+
+仅有全局 dispatcher 不够：有些包每次请求都从 `http_proxy` / `https_proxy` / `npm_config_*` 自建 dispatcher（例如 `dshmarket`）。因此本插件在每种模式下都会同步整套代理环境变量：`system` 逐字节恢复启动快照，`custom` 清除冲突的 `all_proxy` / `npm_config_*`，`direct` 移除全部代理变量。插件卸载时同样恢复启动快照。状态路由的 `environment` 字段展示了仅读环境变量的消费者当前会使用的代理。
 
 ## How it works / 实现说明
 
