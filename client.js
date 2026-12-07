@@ -86,6 +86,7 @@ window.__ModuleLoader__.load({
       readOnly: '当前部署的设置为只读。',
       formUnavailable: '代理插件当前未加载，暂时无法读取或保存配置。',
       formLoading: '正在读取配置…',
+      admissionUnsupported: '当前 DSH 宿主不满足插件要求，代理策略未安装。',
       diagnostics: '诊断',
       runtimeNext: 'DSH NEXT',
       runtimeDesktop: 'DSH Desktop',
@@ -156,6 +157,7 @@ window.__ModuleLoader__.load({
       readOnly: 'This deployment stores settings read-only.',
       formUnavailable: 'The proxy plugin is not loaded right now, so its configuration cannot be read or saved.',
       formLoading: 'Reading configuration…',
+      admissionUnsupported: 'This DSH host does not meet the plugin requirements, so no proxy policy was installed.',
       diagnostics: 'Diagnostics',
       runtimeNext: 'DSH NEXT',
       runtimeDesktop: 'DSH Desktop',
@@ -167,6 +169,7 @@ window.__ModuleLoader__.load({
 .npTitle { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; color: var(--dsw-alias-label-primary); }
 .npDesc { margin: 6px 0 0; max-width: 680px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
 .npNotice { margin: 0 0 14px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.npNoticeBad { border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
 .npCard { border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); padding: 14px 16px; }
 .npCardHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .npCardTitle { margin: 0; font-size: 13px; line-height: 20px; font-weight: 600; color: var(--dsw-alias-label-primary); }
@@ -390,13 +393,17 @@ window.__ModuleLoader__.load({
         const noProxy = textOf(current.noProxy)
         const probeUrl = textOf(current.probeUrl, 'https://api.deepseek.com')
         const persistEnv = current.persistEnv === true
-        const writable = formState.writable !== false
+        const data = statusState.data
+        // A host that failed admission reports a reduced payload: no policy is
+        // installed, so the page explains that instead of offering a save that
+        // could never take effect.
+        const admissionUnsupported = data !== null && data.admission === 'unsupported'
+        const writable = formState.writable !== false && !admissionUnsupported
         const formLoading = formState.status === 'loading'
         const formUnavailable = formState.status === 'unavailable'
         const dirty = draft !== null || password !== '' || clearPassword
         const invalidProxyUrl = mode === 'custom' && proxyUrl.trim() !== '' && !looksLikeHttpUrl(proxyUrl)
         const invalidProbeUrl = probeUrl.trim() !== '' && !looksLikeHttpUrl(probeUrl)
-        const data = statusState.data
         const hasSavedPassword = data !== null && data.configured !== undefined && data.configured.hasPassword === true
         const runtimeFlavor = data !== null && data.runtime !== undefined && data.runtime.flavor === 'next' ? 'next' : 'desktop'
         const envFilePath = data !== null && data.envFile !== undefined ? textOf(data.envFile.path) : ''
@@ -512,8 +519,11 @@ window.__ModuleLoader__.load({
           ]
         }
 
-        const routeLlm = data === null ? null : data.routes?.llm
-        const routeProbe = data === null ? null : data.routes?.probe
+        // `?? null`, not `?: null`: an unsupported host serves a reduced payload
+        // with no `routes` at all, and `undefined` must fall into the same
+        // placeholder branch as `null` instead of being dereferenced.
+        const routeLlm = data?.routes?.llm ?? null
+        const routeProbe = data?.routes?.probe ?? null
 
         const rows = []
         rows.push(...kv(t('kvMode'), modeLabel(t, appliedMode)))
@@ -562,7 +572,9 @@ window.__ModuleLoader__.load({
 
           formUnavailable ? h('p', { className: 'npNotice' }, t('formUnavailable')) : null,
           formLoading ? h('p', { className: 'npNotice' }, t('formLoading')) : null,
-          writable ? null : h('p', { className: 'npNotice' }, t('readOnly')),
+          admissionUnsupported
+            ? h('p', { className: 'npNotice npNoticeBad' }, data.error ?? t('admissionUnsupported'))
+            : writable ? null : h('p', { className: 'npNotice' }, t('readOnly')),
 
           h('section', { className: 'npCard', 'aria-label': t('statusTitle') },
             h('div', { className: 'npCardHead' },

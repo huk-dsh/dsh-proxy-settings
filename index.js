@@ -31,7 +31,7 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 
 /** Loader entry id; the settings namespace the page edits is this same id. */
 const ENTRY_ID = 'network-proxy'
@@ -122,6 +122,8 @@ const state = {
   diagnostics: [],
   error: undefined,
   appliedAt: undefined,
+  /** Result of the capability-based host admission check. */
+  admission: 'pending',
   /** Proxy environment the host received before this plugin touched anything. */
   launch: { httpProxy: undefined, httpsProxy: undefined, noProxy: undefined, source: 'none' },
   /** Where this plugin's ENV block lives, and whether it is currently present. */
@@ -168,6 +170,47 @@ function dshVersion() {
   } catch {
     return undefined
   }
+}
+
+/**
+ * Host admission check.
+ *
+ * Capability-based, not version-based: a published manifest that declares
+ * `engines.dsh >=0.2.3` would reject a 0.2.2-rc.5 host before any of this code
+ * runs, even though the plugin only needs the surfaces checked here. Resolving a
+ * package name is not enough — it proves the package is present, not that it
+ * exports the functions the policy is built on — so the check imports the module
+ * and verifies the two entry points it calls. A host that provides them is
+ * admissible whatever its version; one that does not gets a readable diagnostic
+ * instead of a crash mid-install.
+ *
+ * `webServer` is deliberately a warning: without it the policy still installs and
+ * child processes still inherit it, only the status page goes dark.
+ *
+ * @param hostCtx - the plugin's Cordis context.
+ * @returns the reasons this host cannot run the plugin, empty when admissible.
+ */
+async function hostAdmissionFailures(hostCtx) {
+  const failures = []
+  try {
+    const api = await loadProxyModule()
+    if (typeof api.installProxyFromEnvironment !== 'function') {
+      failures.push('宿主的 @deepseek-ai/dsh-http-proxy 未导出 installProxyFromEnvironment，无法安装代理策略')
+    }
+    if (typeof api.proxyRouteFor !== 'function') {
+      failures.push('宿主的 @deepseek-ai/dsh-http-proxy 未导出 proxyRouteFor，无法报告真实路由')
+    }
+  } catch (error) {
+    failures.push(`宿主无法加载 @deepseek-ai/dsh-http-proxy：${messageOf(error)}`)
+  }
+  if (typeof Schema?.object !== 'function') {
+    failures.push('宿主 schemastery 不可用，无法解析插件配置')
+  }
+  const webServer = hostCtx?.get?.('webServer')
+  if (webServer === undefined || typeof webServer.register !== 'function') {
+    state.diagnostics.push('宿主未提供 webServer.register，状态页不可用（代理策略仍生效）')
+  }
+  return failures
 }
 
 /**
@@ -396,6 +439,102 @@ function lineEndingOf(text) {
 }
 
 /**
+ * The `.env` file as it was before this plugin touched it.
+ *
+ * Captured once per activation, before the first write, so unloading can hand
+ * the file back in its original shape instead of leaving a proxy behind.
+ */
+let envFileSnapshot
+function captureEnvFileSnapshot() {
+  if (envFileSnapshot !== undefined) return envFileSnapshot
+  const path = envFilePath()
+  if (path === undefined) {
+    envFileSnapshot = { path: undefined, existed: false, text: '' }
+    return envFileSnapshot
+  }
+  let existed = false
+  let text = ''
+  try {
+    if (existsSync(path)) {
+      existed = true
+      text = readFileSync(path, 'utf8')
+    }
+  } catch {
+    /* An unreadable file is reported by the page; the snapshot stays empty. */
+  }
+  envFileSnapshot = { path, existed, text }
+  return envFileSnapshot
+}
+
+/**
+ * Whether this profile still lists the plugin's own bundle.
+ *
+ * Disposal alone cannot tell "the app is shutting down" from "the user removed
+ * or disabled us", and the two need opposite handling: a shutdown must keep the
+ * `persistEnv` block so the next launch has the proxy before plugins mount, while
+ * a removal must remove it or the dead proxy outlives the plugin. The profile
+ * manifest is what the plugin manager rewrites first, so it is the signal.
+ *
+ * @returns false only when the manifest is readable and no longer names us.
+ */
+function packageStillEnabled() {
+  const dir = process.env.DSH_PROFILE_DIR
+  if (typeof dir !== 'string' || dir === '') return true
+  try {
+    const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+    const bundles = manifest?.dsh?.profile?.bundles
+    const dependencies = manifest?.dependencies
+    const listed = Array.isArray(bundles) && bundles.includes('dsh-proxy-settings')
+    const installed = dependencies !== null && typeof dependencies === 'object' && 'dsh-proxy-settings' in dependencies
+    return listed || installed
+  } catch {
+    // Unknown profile: keep the configured behaviour rather than deleting a
+    // block the user may still rely on.
+    return true
+  }
+}
+
+/**
+ * Hand `$DSH_HOME/.env` back to its pre-plugin state.
+ *
+ * Only this plugin's delimited block is removed, so lines the user wrote are
+ * kept even if they edited the file while the plugin was running. A file this
+ * plugin created and that nothing else uses is deleted rather than left empty.
+ * Best effort: unloading must never throw.
+ */
+function restoreEnvFile() {
+  const snapshot = envFileSnapshot
+  if (snapshot === undefined || snapshot.path === undefined) return
+  try {
+    if (!snapshot.existed) {
+      if (!existsSync(snapshot.path)) return
+      const remaining = stripEnvBlock(readFileSync(snapshot.path, 'utf8'))
+      if (remaining.trim() === '') {
+        rmSync(snapshot.path, { force: true })
+        return
+      }
+      writeFileSync(snapshot.path, `${remaining.replace(/[ \t]+$/gm, '').replace(/(\r?\n)+$/, '')}${lineEndingOf(remaining)}`, 'utf8')
+      return
+    }
+    const current = readFileSync(snapshot.path, 'utf8')
+    const stripped = stripEnvBlock(current)
+    // Untouched apart from our block: restore the original bytes exactly. Trailing
+    // blank lines are compared away because removing our block can leave one of
+    // the separator newlines behind.
+    const normalize = (text) => text.replace(/[ \t]+$/gm, '').replace(/(\r?\n)+$/, '')
+    if (normalize(stripped) === normalize(snapshot.text)) {
+      writeFileSync(snapshot.path, snapshot.text, 'utf8')
+      return
+    }
+    // The user edited the file while we were running: keep their lines and drop
+    // only our block.
+    writeFileSync(snapshot.path, `${normalize(stripped)}${lineEndingOf(current)}`, 'utf8')
+  } catch {
+    /* Reported through state.envFile on the page, never thrown from disposal. */
+  }
+}
+
+/**
  * Describe, and optionally rewrite, the managed block in `$DSH_HOME/.env`.
  * @param config - current settings.
  * @param write - when true, apply the block for the current mode.
@@ -528,6 +667,7 @@ async function statusResponse(config, request) {
     noProxy: state.noProxy,
     appliedAt: state.appliedAt,
     error: state.error,
+    admission: state.admission,
     diagnostics: state.diagnostics.slice(0, 8),
     runtime: {
       flavor: runtimeFlavor(),
@@ -587,11 +727,40 @@ export async function apply(ctx, config) {
   /** True once this activation was disposed. */
   let disposed = false
 
+  // Capability-based admission instead of a manifest version floor. The package
+  // ships no `engines.dsh`, because the only thing this plugin needs is the host
+  // surfaces checked here; when one is missing, record it, skip installation and
+  // still register the status route so the page can explain itself instead of
+  // failing to load.
+  const admission = await hostAdmissionFailures(ctx)
+  state.admission = admission.length === 0 ? 'ok' : 'unsupported'
+  if (admission.length > 0) {
+    state.error = `宿主不满足插件要求：${admission.join('；')}`
+    ctx.logger?.warn?.(state.error)
+    ctx.inject(['webServer'], (webCtx) => {
+      webCtx.effect(() => webCtx.webServer.register({
+        kind: 'exact',
+        path: STATUS_PATH,
+        resource: () => jsonResponse({
+          mode: readConfig(config).mode,
+          managed: false,
+          diagnostics: admission,
+          error: state.error,
+          runtime: { flavor: runtimeFlavor(), dsh: dshVersion(), node: process.version },
+          admission: 'unsupported',
+        }),
+      }), 'dsh-proxy-settings: unsupported-host status')
+    })
+    return
+  }
+
   // The NEXT shell already installed its own policy from `.env` before plugins
   // mounted; remember that environment so the page can report what the process
   // inherited rather than what this plugin later published over it, and so
   // `system` mode can put it back exactly.
   captureLaunchEnvironment()
+  // Snapshot `.env` before the first write, so unloading can restore it.
+  captureEnvFileSnapshot()
   try {
     state.envFile = syncEnvFile(readConfig(config), false)
   } catch {
@@ -702,6 +871,11 @@ export async function apply(ctx, config) {
         await dispose?.()
       } finally {
         restoreLaunchEnvironment()
+        // A removal or disable must also take the managed `.env` block with it,
+        // or the proxy outlives the only thing that could ever update it. A
+        // plain shutdown keeps it: `persistEnv` exists so the next launch
+        // routes before plugins mount.
+        if (!packageStillEnabled()) restoreEnvFile()
       }
     })()
   }, 'network-proxy: installed policy')

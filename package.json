@@ -1,6 +1,6 @@
 {
   "name": "dsh-proxy-settings",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Process-wide HTTP proxy settings for DeepSeek Harness, with a status page and a live connectivity probe. / DeepSeek Harness 进程级 HTTP 代理设置，附带状态页与连通性探测。",
   "type": "module",
   "main": "index.js",
@@ -24,8 +24,7 @@
     "settings"
   ],
   "engines": {
-    "node": ">=22.19.0",
-    "dsh": ">=0.2.3"
+    "node": ">=22.19.0"
   },
   "files": [
     "index.js",

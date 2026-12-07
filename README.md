@@ -32,6 +32,62 @@ dsh plugin --profile <profile> add github:huk-dsh/dsh-proxy-settings
 
 In DSH Desktop use **Settings → Plugins**, search for `dsh-proxy-settings` and install from there.
 
+## Host admission / 宿主准入
+
+The package deliberately declares **no `engines.dsh` floor**. A static version
+requirement rejects hosts that provide everything the plugin needs — this build
+runs DSH `0.2.2-rc.1`, which a `>=0.2.3` manifest would refuse before any code
+could run.
+
+Admission is instead decided by capability at load time. `apply()` checks the
+host surfaces the plugin actually uses:
+
+| Surface | Required? | Behaviour when missing |
+| --- | --- | --- |
+| `@deepseek-ai/dsh-http-proxy` resolving **and exporting** `installProxyFromEnvironment` + `proxyRouteFor` | yes | refuse; no policy installed |
+| `@deepseek-ai/schemastery` (`Schema.object`) | yes | refuse; config cannot be parsed |
+| `webServer.register` | no | policy still installs; status page unavailable |
+
+A refused host still registers the status route, so `GET /network-proxy/status`
+answers `admission: "unsupported"` with the reasons, and the settings page shows
+them instead of offering a save that could never work. Nothing crashes and no
+policy is half-installed.
+
+本包**不声明 `engines.dsh` 版本下限**：静态版本要求会拒绝掉能力齐备的宿主（本机
+DSH 为 `0.2.2-rc.1`，`>=0.2.3` 的清单会在代码运行前就拒绝安装）。准入改为加载时按
+能力判定：`apply()` 校验宿主是否真的提供 `dsh-http-proxy` 的两个入口、schemastery
+以及可选的 `webServer.register`；不满足时拒绝安装、仍注册状态路由，页面直接显示原因。
+
+### Uninstall restores what it changed / 卸载时还原
+
+Removing the bundle (uninstall) or disabling it puts the process back the way it found it:
+
+| Surface | Restored on uninstall |
+| --- | --- |
+| Global dispatcher | previous policy (the launch policy, or direct) |
+| `http_proxy` / `https_proxy` / `all_proxy` / `no_proxy` / `npm_config_*` | the launch snapshot, byte for byte |
+| `$DSH_HOME/.env` managed block | removed; a `.env` this plugin created is deleted |
+
+A plain shutdown is treated differently on purpose: the managed block stays,
+because `persistEnv` exists so the next launch routes before plugins mount. The
+plugin tells the two apart by reading the profile manifest — the plugin manager
+rewrites it when a bundle is removed or disabled, while a shutdown leaves it
+intact.
+
+The profile patch override a settings save writes (`- id: network-proxy …`) is
+deliberately **not** touched: plugin code never rewrites the user's profile
+patch. It becomes inert once the bundle is gone, and the loader logs a
+`patch: entry "network-proxy" not found` warning until it is removed by hand.
+
+卸载或停用该 bundle 时会还原：全局 dispatcher、整套代理环境变量（逐字节恢复启动快照）、以及
+`$DSH_HOME/.env` 中本插件写入的区块（若该文件是本插件创建的则删除）。正常退出则保留
+区块，因为 `persistEnv` 的意义就是下次启动在插件加载前生效；两者通过读取 profile
+清单区分——卸载/停用会先改写清单，正常退出不会。
+
+配置文件里由设置保存写入的 `- id: network-proxy …` 覆盖项不会被插件改动（插件不重写
+用户的 profile patch），它会在 bundle 移除后失效，并在被人手工清理前持续输出
+`patch: entry "network-proxy" not found` 警告。
+
 ## Configuration / 配置
 
 The plugin adds a `network-proxy` settings page. It can also be configured through the profile patch:
